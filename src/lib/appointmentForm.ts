@@ -101,9 +101,9 @@ export function inferColumnKind(
   name: string,
   pgType: string,
   openApiType: string,
-  relation: Relation | null
+  _relation: Relation | null
 ): ColumnKind {
-  // Foreign keys keep their real scalar type (the FK target lives in `relation`)
+  // Foreign keys keep their real scalar type (the FK target lives in `column.relation`)
   // so values are still validated/converted before an insert is attempted.
   const t = (pgType || '').toLowerCase();
   const bt = (openApiType || '').toLowerCase();
@@ -213,7 +213,7 @@ export function buildRowBasedSchema(columnNames: string[], table = 'appointments
   const columns: AppointmentColumn[] = columnNames.map((name) => {
     const lower = name.toLowerCase();
     const isPrimaryKey = lower === 'id' || /(^id$|[a-z]id$)/.test(lower);
-    const kind = inferColumnKind(name, '', '');
+    const kind = inferColumnKind(name, '', '', null);
     return {
       name,
       pgType: '',
