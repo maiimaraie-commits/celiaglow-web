@@ -1,20 +1,21 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { formatDbError, type DbErrorLike } from './appointmentForm';
 
 export type AppointmentRow = Record<string, unknown>;
 
-export type StatusKey = 'confirmed' | 'pending' | 'completed' | 'cancelled' | 'noShow' | 'other';
+export type StatusKey = 'booked' | 'confirmed' | 'pending' | 'completed' | 'cancelled' | 'noShow' | 'other';
 
 export type StatusInfo = { key: StatusKey; label: string; tone: string };
 
 export type Appointment = {
   id: string;
+  clientId: string;
   patientName: string;
   phone: string;
   dateValue: Date | null;
   dateText: string;
   timeText: string;
   service: string;
-  doctor: string;
   statusRaw: string;
   status: StatusInfo;
   notes: string;
@@ -25,14 +26,15 @@ export type AppointmentsResult = {
   rows: Appointment[];
   columns: string[];
   error: string | null;
+  clientsError: string | null;
 };
 
 const TABLE = 'appointments';
+const CLIENTS_TABLE = 'clients';
 const MAX_ROWS = 500;
+const CLIENT_ID_BATCH = 50;
 
-function normalizeKey(key: string): string {
-  return key.toLowerCase().replace(/[\s_\-.\u0640]+/g, '');
-}
+export type ClientLookup = { fullName: string; phone: string };
 
 function asText(value: unknown): string {
   if (value === null || value === undefined) return '';
@@ -41,40 +43,9 @@ function asText(value: unknown): string {
   return '';
 }
 
-/** Finds the first column whose normalized name exactly matches a candidate. */
-function pickExact(row: AppointmentRow, candidates: string[]): string | null {
-  const normalized = new Map<string, string>();
-  for (const key of Object.keys(row)) normalized.set(normalizeKey(key), key);
-  for (const candidate of candidates) {
-    const key = normalized.get(candidate);
-    if (key !== undefined && asText(row[key]) !== '') return key;
-  }
-  for (const candidate of candidates) {
-    const key = normalized.get(candidate);
-    if (key !== undefined) return key;
-  }
-  return null;
-}
-
-/** Falls back to a substring match for unexpected column names (e.g. name_ar). */
-function pickLoose(row: AppointmentRow, fragments: string[], exclude: string[] = []): string | null {
-  const keys = Object.keys(row);
-  for (const key of keys) {
-    const nk = normalizeKey(key);
-    if (exclude.some((ex) => nk.includes(ex))) continue;
-    if (fragments.some((f) => nk.startsWith(f) || nk.endsWith(f))) {
-      if (asText(row[key]) !== '') return key;
-    }
-  }
-  return null;
-}
-
-function valueOf(row: AppointmentRow, key: string | null): unknown {
-  return key ? row[key] : undefined;
-}
-
 export function getStatusInfo(rawStatus: string): StatusInfo {
-  const s = rawStatus.toLowerCase().replace(/[\s_\-]+/g, '');
+  const trimmed = rawStatus.trim();
+  const s = trimmed.toLowerCase().replace(/[\s_\-]+/g, '');
   if (!s) return { key: 'other', label: 'غير محدّد', tone: 'neutral' };
   if (s.includes('noshow') || s.includes('nohow') || s.includes('غائب') || s.includes('لميحضر'))
     return { key: 'noShow', label: 'لم تحضر', tone: 'danger' };
@@ -83,32 +54,23 @@ export function getStatusInfo(rawStatus: string): StatusInfo {
     return { key: 'completed', label: 'مكتمل', tone: 'success' };
   if (s.includes('confirm') || s.includes('مؤكد') || s.includes('مثبت'))
     return { key: 'confirmed', label: 'مؤكد', tone: 'info' };
+  if (s.includes('book') || s.includes('reserv') || s.includes('محجوز') || s === 'حجز')
+    return { key: 'booked', label: 'محجوز', tone: 'info' };
   if (s.includes('pending') || s.includes('wait') || s.includes('unconfirmed') || s.includes('انتظار') || s.includes('معلق') || s.includes('جديد'))
     return { key: 'pending', label: 'قيد الانتظار', tone: 'warning' };
   if (s.includes('resched') || s.includes('معاد')) return { key: 'pending', label: 'إعادة جدولة', tone: 'warning' };
-  return { key: 'other', label: rawStatus, tone: 'neutral' };
+  return { key: 'other', label: trimmed, tone: 'neutral' };
 }
 
-function parseDateTime(dateRaw: unknown, timeRaw: unknown): Date | null {
+function parseDateTime(dateRaw: unknown): Date | null {
   const dateText = asText(dateRaw);
-  const timeText = asText(timeRaw);
   if (!dateText) return null;
-
-  // Full ISO timestamp in the date column.
-  if (/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(dateText)) {
-    const d = new Date(dateText);
-    return Number.isNaN(d.getTime()) ? null : d;
-  }
-
-  // PostgreSQL date (YYYY-MM-DD) plus an optional time column.
   if (/^\d{4}-\d{2}-\d{2}$/.test(dateText)) {
-    const timePart = /^\d{1,2}:\d{2}(:\d{2})?/.test(timeText) ? timeText : '00:00';
-    const d = new Date(`${dateText}T${timePart}`);
+    const d = new Date(`${dateText}T00:00`);
     return Number.isNaN(d.getTime()) ? null : d;
   }
-
-  // Arabic or locale formatted date text is shown as-is instead of guessing.
-  return null;
+  const d = new Date(dateText);
+  return Number.isNaN(d.getTime()) ? null : d;
 }
 
 const dateFormatter = new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
@@ -123,67 +85,34 @@ const timeFormatter = new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
   minute: '2-digit',
 });
 
-function mapRow(row: AppointmentRow, index: number): Appointment {
-  const nameKey =
-    pickExact(row, ['patientname', 'fullname', 'clientname', 'customername', 'name', 'patient', 'اسمالمريضة', 'اسمالمريض', 'الاسم']) ??
-    pickLoose(row, ['name'], ['username', 'doctorname', 'servicename']);
+function mapRow(row: AppointmentRow, index: number, clientsById: Map<string, ClientLookup>): Appointment {
+  const idRaw = asText(row.id);
+  const clientId = asText(row.client_id);
+  const client = clientId ? clientsById.get(clientId) : undefined;
 
-  const phoneKey =
-    pickExact(row, ['phone', 'patientphone', 'mobile', 'phonenumber', 'whatsapp', 'telephone', 'contact', 'الجوال', 'الهاتف', 'رقمالجوال', 'رقمالهاتف']) ??
-    pickLoose(row, ['phone', 'mobile'], ['doctorphone']);
+  const dateValue = parseDateTime(row.appointment_date);
+  const dateText = dateValue ? dateFormatter.format(dateValue) : asText(row.appointment_date) || '—';
+  const timeText = dateValue ? timeFormatter.format(dateValue) : '—';
 
-  const dateKey =
-    pickExact(row, ['appointmentdate', 'appointmentat', 'scheduledat', 'startsat', 'startat', 'datetime', 'date', 'appointmentday', 'day', 'التاريخ', 'تاريخالموعد']);
-
-  const timeKey =
-    pickExact(row, ['appointmenttime', 'time', 'slot', 'startsat', 'starttime', 'الوقت', 'وقتالموعد']);
-
-  const serviceKey =
-    pickExact(row, ['service', 'servicename', 'treatment', 'procedure', 'appointmenttype', 'type', 'purpose', 'reason', 'الخدمة', 'نوعالموعد']) ??
-    pickLoose(row, ['service', 'treat'], []);
-
-  const doctorKey =
-    pickExact(row, ['doctor', 'doctorname', 'practitioner', 'specialist', 'provider', 'الطبيب', 'الطبيبة']) ??
-    pickLoose(row, ['doctor', 'practition'], []);
-
-  const statusKey = pickExact(row, ['status', 'state', 'appointmentstatus', 'bookingstatus', 'الحالة']);
-
-  const notesKey = pickExact(row, ['notes', 'note', 'comments', 'comment', 'description', 'ملاحظات']) ?? pickLoose(row, ['note'], []);
-
-  const dateRaw = valueOf(row, dateKey);
-  const timeRaw = valueOf(row, timeKey && timeKey !== dateKey ? timeKey : null);
-  const dateValue = parseDateTime(dateRaw, timeRaw);
-
-  let dateText = '';
-  let timeText = '';
-  if (dateValue) {
-    dateText = dateFormatter.format(dateValue);
-    timeText = timeFormatter.format(dateValue);
-  } else {
-    dateText = asText(dateRaw);
-    timeText = asText(timeRaw);
-  }
-
-  const statusRaw = asText(valueOf(row, statusKey));
-  const idRaw = asText(row.id ?? row.uuid ?? row.appointment_id ?? row.appointmentid);
+  const statusRaw = asText(row.status);
 
   return {
     id: idRaw || `row-${index}`,
-    patientName: asText(valueOf(row, nameKey)) || '—',
-    phone: asText(valueOf(row, phoneKey)),
+    clientId,
+    patientName: client?.fullName || '—',
+    phone: client?.phone || '',
     dateValue,
-    dateText: dateText || '—',
-    timeText: timeText || '—',
-    service: asText(valueOf(row, serviceKey)),
-    doctor: asText(valueOf(row, doctorKey)),
+    dateText,
+    timeText,
+    service: asText(row.service),
     statusRaw,
     status: getStatusInfo(statusRaw),
-    notes: asText(valueOf(row, notesKey)),
+    notes: asText(row.notes),
     raw: row,
   };
 }
 
-function translateQueryError(error: { code?: string; message?: string }): string {
+function translateQueryError(error: { code?: string | null; message?: string | null }): string {
   const code = error.code || '';
   const message = error.message || '';
   if (code === '42P01' || code === 'PGRST205' || code === 'PGRST204' || /does not exist|not find the table|schema cache/i.test(message)) {
@@ -198,30 +127,72 @@ function translateQueryError(error: { code?: string; message?: string }): string
   return `تعذّر تحميل المواعيد: ${message || 'خطأ غير معروف'}`;
 }
 
+async function loadClientLookup(
+  supabase: SupabaseClient,
+  clientIds: string[],
+): Promise<{ map: Map<string, ClientLookup>; error: string | null }> {
+  const map = new Map<string, ClientLookup>();
+  for (let start = 0; start < clientIds.length; start += CLIENT_ID_BATCH) {
+    const batch = clientIds.slice(start, start + CLIENT_ID_BATCH);
+    const { data, error } = await supabase
+      .from(CLIENTS_TABLE)
+      .select('id, full_name, phone')
+      .in('id', batch);
+    if (error) {
+      return { map, error: formatDbError(error as DbErrorLike) };
+    }
+    for (const row of Array.isArray(data) ? data : []) {
+      if (!row || typeof row !== 'object') continue;
+      const record = row as Record<string, unknown>;
+      const id = asText(record.id);
+      if (!id) continue;
+      map.set(id, { fullName: asText(record.full_name), phone: asText(record.phone) });
+    }
+  }
+  return { map, error: null };
+}
+
 /**
- * Read-only fetch of existing appointments. This module only ever performs
- * SELECT statements; it never inserts, updates, deletes or alters schema.
+ * Read-only fetch of existing appointments plus the name/phone of each
+ * referenced client (clients.id). Only SELECT statements are performed.
  */
 export async function fetchAppointments(supabase: SupabaseClient): Promise<AppointmentsResult> {
   try {
     const { data, error } = await supabase.from(TABLE).select('*').limit(MAX_ROWS);
     if (error) {
-      return { rows: [], columns: [], error: translateQueryError(error) };
+      return { rows: [], columns: [], error: translateQueryError(error), clientsError: null };
     }
 
     const rawRows = (Array.isArray(data) ? data : []) as AppointmentRow[];
     const columns = rawRows.length > 0 ? Object.keys(rawRows[0]) : [];
-    const rows = rawRows.map(mapRow).sort((a, b) => {
+
+    const clientIds = Array.from(
+      new Set(rawRows.map((row) => asText(row.client_id)).filter((id) => id !== '')),
+    );
+    let clientsById = new Map<string, ClientLookup>();
+    let clientsError: string | null = null;
+    if (clientIds.length > 0) {
+      const lookup = await loadClientLookup(supabase, clientIds);
+      clientsById = lookup.map;
+      clientsError = lookup.error;
+    }
+
+    const rows = rawRows.map((row, index) => mapRow(row, index, clientsById)).sort((a, b) => {
       if (a.dateValue && b.dateValue) return b.dateValue.getTime() - a.dateValue.getTime();
       if (a.dateValue) return -1;
       if (b.dateValue) return 1;
       return a.patientName.localeCompare(b.patientName, 'ar');
     });
 
-    return { rows, columns, error: null };
+    return { rows, columns, error: null, clientsError };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { rows: [], columns: [], error: `تعذّر الاتصال بقاعدة البيانات: ${message}` };
+    return {
+      rows: [],
+      columns: [],
+      error: `تعذّر الاتصال بقاعدة البيانات: ${message}`,
+      clientsError: null,
+    };
   }
 }
 
