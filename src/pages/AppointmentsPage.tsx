@@ -29,7 +29,6 @@ const FIELD_LABELS: Record<string, string> = {
   clientid: 'العميلة',
   fullname: 'الاسم الكامل',
   userid: 'المستخدم',
-  createdat: 'تاريخ الإنشاء',
   phone: 'الهاتف',
   appointmentdate: 'تاريخ الموعد',
   date: 'التاريخ',

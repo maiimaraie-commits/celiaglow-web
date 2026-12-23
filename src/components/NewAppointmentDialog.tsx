@@ -201,8 +201,8 @@ export default function NewAppointmentDialog({ open, onClose, onCreated }: Props
           <div>
             <h3 id="new-appointment-title">موعد جديد</h3>
             <p className="page-sub">
-              يُحفظ في جدولي <span dir="ltr">appointments</span> و<span dir="ltr">clients</span> بالأعمدة المعروفة
-              فقط، بدون قراءة المخطط من <span dir="ltr">/rest/v1/</span>.
+              يُحفظ الموعد في جدول <span dir="ltr">appointments</span> مع ربطه بعميلة في جدول{' '}
+              <span dir="ltr">clients</span>.
             </p>
           </div>
           <button type="button" className="btn btn--ghost btn--small" onClick={onClose} disabled={submitting}>
