@@ -317,10 +317,21 @@ function convertScalar(column: AppointmentColumn, raw: string): Converted {
       return /^\d{4}-\d{2}-\d{2}$/.test(text)
         ? { value: text }
         : { error: 'صيغة التاريخ يجب أن تكون YYYY-MM-DD' };
-    case 'time':
-      return /^\d{2}:\d{2}(:\d{2})?$/.test(text)
-        ? { value: text }
-        : { error: 'صيغة الوقت يجب أن تكون HH:MM' };
+    case 'time': {
+      const match = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(text);
+      const hours = match ? Number(match[1]) : NaN;
+      const minutes = match ? Number(match[2]) : NaN;
+      const seconds = match && match[3] !== undefined ? Number(match[3]) : 0;
+      const valid =
+        match !== null &&
+        hours >= 0 &&
+        hours <= 23 &&
+        minutes >= 0 &&
+        minutes <= 59 &&
+        seconds >= 0 &&
+        seconds <= 59;
+      return valid ? { value: text } : { error: 'صيغة الوقت يجب أن تكون HH:MM' };
+    }
     case 'datetime': {
       const date = new Date(text);
       return Number.isNaN(date.getTime())
