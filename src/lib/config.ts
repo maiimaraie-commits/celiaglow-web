@@ -2,6 +2,11 @@ export type AppConfig = {
   configured: boolean;
   supabaseUrl: string;
   supabaseAnonKey: string;
+  diagnostics?: {
+    urlPresent: boolean;
+    keyPresent: boolean;
+    urlLooksValid: boolean;
+  };
 };
 
 const FALLBACK: AppConfig = {
@@ -27,6 +32,7 @@ export function loadConfig(): Promise<AppConfig> {
           configured: Boolean(data.configured),
           supabaseUrl: typeof data.supabaseUrl === 'string' ? data.supabaseUrl : '',
           supabaseAnonKey: typeof data.supabaseAnonKey === 'string' ? data.supabaseAnonKey : '',
+          diagnostics: data.diagnostics,
         };
       })
       .catch(() => FALLBACK);

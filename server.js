@@ -29,16 +29,29 @@ app.get('/api/health', (req, res) => {
 // branch environment variables saved in AppJet Settings take effect without
 // a rebuild. The anon key is a public client key; no service-role key is used.
 app.get('/api/config', (req, res) => {
-  const supabaseUrl = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const rawUrl = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
   const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || '').trim();
-  const configured = Boolean(
-    supabaseUrl && supabaseAnonKey && /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(supabaseUrl)
-  );
+
+  let urlLooksValid = false;
+  try {
+    const parsed = new URL(rawUrl);
+    urlLooksValid = parsed.protocol === 'https:' || parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  } catch {
+    urlLooksValid = false;
+  }
+
+  const configured = Boolean(rawUrl && supabaseAnonKey && urlLooksValid);
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     configured,
-    supabaseUrl: configured ? supabaseUrl : '',
+    supabaseUrl: configured ? rawUrl : '',
     supabaseAnonKey: configured ? supabaseAnonKey : '',
+    // Non-secret diagnostics: presence flags only, never the values.
+    diagnostics: {
+      urlPresent: Boolean(rawUrl),
+      keyPresent: Boolean(supabaseAnonKey),
+      urlLooksValid,
+    },
   });
 });
 
