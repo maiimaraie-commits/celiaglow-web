@@ -1,10 +1,10 @@
 /**
  * Pure helpers for the "New appointment" form.
  *
- * Everything here is derived from the real PostgREST OpenAPI description of
- * the existing `appointments` table (or, as a fallback, from the keys of an
- * existing row). Nothing in this module invents column names, and nothing
- * creates, alters or deletes tables/policies.
+ * The columns of `clients` and `appointments` are known and declared here
+ * explicitly. Nothing is read from /rest/v1/ (no OpenAPI/schema probing), no
+ * secret or service-role key is used anywhere, and no table, column, policy or
+ * data definition is created or changed by this module.
  */
 
 export type Relation = { table: string; column: string };
@@ -26,21 +26,19 @@ export type ColumnKind =
   | 'unknown';
 
 export type AppointmentColumn = {
-  /** Exact column name as defined in the existing database table. */
   name: string;
-  /** PostgREST / Postgres type hint for the column. */
   pgType: string;
   kind: ColumnKind;
   isPrimaryKey: boolean;
-  /** Foreign key declared on the existing table, when PostgREST reports one. */
+  /** Foreign-key target, when this column references another table. */
   relation: Relation | null;
+  /** True when the database fills the column on insert (default/identity). */
   hasDefault: boolean;
-  /** Raw default expression reported by the database (may be SQL such as now()). */
+  /** Raw default expression, e.g. "now()" or "'booked'::text". */
   defaultValue: string | null;
-  /** Concrete literal value parsed from the default (e.g. `pending`), else null. */
+  /** Literal default usable as a form prefill, e.g. "booked". */
   defaultLiteral: string | null;
   isArray: boolean;
-  /** True only when the database description explicitly says NOT NULL without a default. */
   required: boolean;
   nullable: boolean | null;
   enumValues: string[];
@@ -50,344 +48,339 @@ export type AppointmentColumn = {
 export type AppointmentSchema = {
   table: string;
   columns: AppointmentColumn[];
-  /** Where the column list came from. */
-  source: 'openapi' | 'rows';
+  source: 'known';
   sourceNote: string;
   warnings: string[];
 };
 
-type JsonRecord = Record<string, unknown>;
+export type FormField = AppointmentColumn;
+export type FieldErrors = Record<string, string>;
+export type PayloadResult = { payload: Record<string, unknown>; errors: FieldErrors };
 
-function isRecord(value: unknown): value is JsonRecord {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+type ColumnSpec = Partial<
+  Pick<
+    AppointmentColumn,
+    | 'isPrimaryKey'
+    | 'relation'
+    | 'hasDefault'
+    | 'defaultValue'
+    | 'defaultLiteral'
+    | 'isArray'
+    | 'required'
+    | 'nullable'
+    | 'enumValues'
+    | 'description'
+  >
+>;
+
+function column(name: string, pgType: string, kind: ColumnKind, spec: ColumnSpec = {}): AppointmentColumn {
+  return {
+    name,
+    pgType,
+    kind,
+    isPrimaryKey: false,
+    relation: null,
+    hasDefault: false,
+    defaultValue: null,
+    defaultLiteral: null,
+    isArray: false,
+    required: false,
+    nullable: null,
+    enumValues: [],
+    description: '',
+    ...spec,
+  };
 }
 
-const PK_TAG = /<pk\s*\/>|primary key/i;
-const FK_TAG = /<fk\s+table=(['"])([^'"]+)\1\s+column=(['"])([^'"]+)\3\s*\/?>/i;
+export const CLIENTS_TABLE = 'clients';
+export const APPOINTMENTS_TABLE = 'appointments';
 
-/** Reads a Postgres literal default such as 'pending'::text, true or 12; returns null for expressions. */
-export function parseDefaultLiteral(raw: string | null | undefined): string | null {
-  if (typeof raw !== 'string') return null;
-  const value = raw.trim();
-  if (!value) return null;
-  const stringCast = /^'((?:[^']|'')*)'(?:::[\w\s.[\]"]+)?$/.exec(value);
-  if (stringCast) return stringCast[1].replace(/''/g, "'");
-  if (/^(true|false)$/i.test(value)) return value.toLowerCase();
-  if (/^[-+]?\d+(\.\d+)?$/.test(value)) return value;
-  return null;
-}
+/** Known columns of the existing `clients` table. */
+export const CLIENTS_SCHEMA: AppointmentSchema = {
+  table: CLIENTS_TABLE,
+  source: 'known',
+  sourceNote: 'الأعمدة المعروفة لجدول clients',
+  warnings: [],
+  columns: [
+    column('id', 'uuid', 'uuid', { isPrimaryKey: true, hasDefault: true, defaultValue: 'gen_random_uuid()' }),
+    column('user_id', 'uuid', 'uuid', { hasDefault: true, defaultValue: 'auth.uid()' }),
+    column('full_name', 'text', 'text', { required: true }),
+    column('phone', 'text', 'text'),
+    column('age', 'integer', 'integer'),
+    column('skin_type', 'text', 'text'),
+    column('fitzpatrick', 'text', 'text'),
+    column('skin_concerns', 'text', 'text'),
+    column('hair_concerns', 'text', 'text'),
+    column('medical_history', 'text', 'text'),
+    column('allergies', 'text', 'text'),
+    column('medications', 'text', 'text'),
+    column('notes', 'text', 'text'),
+    column('created_at', 'timestamptz', 'datetime', { hasDefault: true, defaultValue: 'now()' }),
+  ],
+};
 
-function scalarType(prop: JsonRecord): { type: string; isArray: boolean } {
-  let raw = prop.type;
-  if (Array.isArray(raw)) {
-    raw = raw.find((item): item is string => typeof item === 'string' && item !== 'null') ?? '';
-  }
-  const type = typeof raw === 'string' ? raw : '';
-  if (type === 'array') {
-    const items = isRecord(prop.items) ? prop.items : {};
-    let inner = items.type;
-    if (Array.isArray(inner)) {
-      inner = inner.find((item): item is string => typeof item === 'string' && item !== 'null') ?? '';
-    }
-    return { type: typeof inner === 'string' ? inner : '', isArray: true };
-  }
-  return { type, isArray: false };
-}
+/** Known columns of the existing `appointments` table. */
+export const APPOINTMENTS_SCHEMA: AppointmentSchema = {
+  table: APPOINTMENTS_TABLE,
+  source: 'known',
+  sourceNote: 'الأعمدة المعروفة لجدول appointments',
+  warnings: [],
+  columns: [
+    column('id', 'uuid', 'uuid', { isPrimaryKey: true, hasDefault: true, defaultValue: 'gen_random_uuid()' }),
+    column('user_id', 'uuid', 'uuid', { hasDefault: true, defaultValue: 'auth.uid()' }),
+    column('client_id', 'uuid', 'uuid', { required: true, relation: { table: CLIENTS_TABLE, column: 'id' } }),
+    column('appointment_date', 'timestamptz', 'datetime', { required: true }),
+    column('service', 'text', 'text'),
+    column('status', 'text', 'text', {
+      hasDefault: true,
+      defaultValue: "'booked'::text",
+      defaultLiteral: 'booked',
+      enumValues: ['booked', 'confirmed', 'completed', 'cancelled', 'no_show'],
+    }),
+    column('notes', 'text', 'text'),
+    column('created_at', 'timestamptz', 'datetime', { hasDefault: true, defaultValue: 'now()' }),
+  ],
+};
 
-const INTEGER_TYPES = ['int', 'int2', 'int4', 'int8', 'smallint', 'integer', 'bigint', 'serial', 'smallserial', 'bigserial'];
-const NUMBER_TYPES = ['numeric', 'decimal', 'float4', 'float8', 'real', 'double precision', 'money'];
-
-export function inferColumnKind(
-  name: string,
-  pgType: string,
-  openApiType: string,
-  _relation: Relation | null
-): ColumnKind {
-  // Foreign keys keep their real scalar type (the FK target lives in `column.relation`)
-  // so values are still validated/converted before an insert is attempted.
-  const t = (pgType || '').toLowerCase();
-  const bt = (openApiType || '').toLowerCase();
-  const n = name.toLowerCase();
-
-  if (bt === 'boolean' || t === 'bool' || t === 'boolean') return 'boolean';
-  if (bt === 'integer' || INTEGER_TYPES.includes(t)) return 'integer';
-  if (bt === 'number' || NUMBER_TYPES.includes(t)) return 'number';
-  if (t === 'date' || bt === 'date') return 'date';
-  if (t === 'time' || t === 'timetz' || t.startsWith('time ')) return 'time';
-  if (t.startsWith('timestamp') || t === 'datetime' || bt === 'datetime') return 'datetime';
-  if (t === 'uuid') return 'uuid';
-  if (t === 'json' || t === 'jsonb' || bt === 'object') return 'json';
-  if (/e[-_]?mail|بريد/.test(n)) return 'email';
-  if (/phone|mobile|whatsapp|telephone|contact|هاتف|جوال/.test(n)) return 'phone';
-  if (/note|desc|comment|remarks|address|reason|ملاحظات|عنوان/.test(n)) return 'longtext';
-  if (/date|day|تاريخ/.test(n) && bt === '') return 'date';
-  if (/time|وقت/.test(n) && bt === '') return 'time';
-  return bt === 'string' || t === '' || t === 'text' || t === 'varchar' || t === 'bpchar' ? 'text' : 'unknown';
-}
-
-function pickSchemaNode(spec: unknown, table: string): JsonRecord | null {
-  if (!isRecord(spec)) return null;
-  const containers: unknown[] = [];
-  if (isRecord(spec.components) && isRecord(spec.components.schemas)) containers.push(spec.components.schemas);
-  if (isRecord(spec.definitions)) containers.push(spec.definitions);
-  for (const container of containers) {
-    if (!isRecord(container)) continue;
-    for (const key of [table, `public.${table}`, `public/${table}`]) {
-      const node = container[key];
-      if (isRecord(node) && isRecord(node.properties)) return node;
-    }
-  }
-  return null;
+function normalizeName(name: string): string {
+  return name.replace(/[^a-z0-9]/gi, '').toLowerCase();
 }
 
 /**
- * Parses the PostgREST OpenAPI description (OpenAPI 3 `components.schemas` or
- * Swagger 2 `definitions`) for the given existing table.
+ * Columns the database generates itself. They are never part of the form and
+ * must never be sent in an insert payload.
  */
-export function parseOpenApiSchema(spec: unknown, table = 'appointments'): AppointmentSchema | null {
-  const node = pickSchemaNode(spec, table);
-  if (!node) return null;
-  const props = node.properties as JsonRecord;
-  const requiredList = Array.isArray(node.required)
-    ? node.required.filter((item): item is string => typeof item === 'string')
-    : [];
+const GENERATED_COLUMN_NAMES = new Set(['id', 'userid', 'createdat']);
 
-  const columns: AppointmentColumn[] = [];
-  for (const [name, rawProp] of Object.entries(props)) {
-    if (!isRecord(rawProp)) continue;
-    const prop = rawProp;
-    const description = typeof prop.description === 'string' ? prop.description : '';
-    const fkMatch = FK_TAG.exec(description);
-    const relation = fkMatch ? { table: fkMatch[2], column: fkMatch[4] } : null;
-    const isPrimaryKey = PK_TAG.test(description);
-    const { type: openApiType, isArray } = scalarType(prop);
-    const format = typeof prop.format === 'string' ? prop.format : '';
-    const pgType = format && !format.startsWith('enum_') ? format : openApiType;
-    const kind = inferColumnKind(name, pgType, openApiType, relation);
+/** System-managed columns that never appear as editable form fields. */
+const META_COLUMN_NAMES = new Set(['id', 'userid', 'createdat', 'updatedat']);
 
-    const rawDefault = prop.default;
-    const hasDefault = rawDefault !== undefined && rawDefault !== null;
-    const defaultValue = hasDefault
-      ? typeof rawDefault === 'string'
-        ? rawDefault
-        : JSON.stringify(rawDefault)
-      : null;
-    const defaultLiteral = hasDefault && !isArray ? parseDefaultLiteral(defaultValue) : null;
-
-    const enumValues = Array.isArray(prop.enum)
-      ? prop.enum.filter((item): item is string => typeof item === 'string' || typeof item === 'number')
-          .map((item) => String(item))
-      : [];
-    const nullable = typeof prop.nullable === 'boolean' ? prop.nullable : null;
-    const required = !hasDefault && (requiredList.includes(name) || nullable === false);
-
-    columns.push({
-      name,
-      pgType,
-      kind,
-      isPrimaryKey,
-      relation,
-      hasDefault,
-      defaultValue,
-      defaultLiteral,
-      isArray,
-      required,
-      nullable,
-      enumValues,
-      description,
-    });
+export function isAutoColumn(col: AppointmentColumn): boolean {
+  const normalized = normalizeName(col.name);
+  if (META_COLUMN_NAMES.has(normalized)) return true;
+  if (col.isPrimaryKey) return true;
+  if (col.hasDefault) {
+    const defaultText = (col.defaultValue ?? '').toLowerCase();
+    if (
+      normalized.endsWith('at') ||
+      normalized.endsWith('by') ||
+      normalized === 'created' ||
+      defaultText.includes('auth.uid') ||
+      defaultText.includes('now()') ||
+      defaultText.includes('gen_random')
+    ) {
+      return true;
+    }
   }
-
-  if (columns.length === 0) return null;
-  return {
-    table,
-    columns,
-    source: 'openapi',
-    sourceNote: `الأعمدة والعلاقات مقروءة مباشرة من تعريف REST لجدول ${table} (${columns.length} عمودًا).`,
-    warnings: [],
-  };
-}
-
-/** Builds a schema from the keys of an existing row (used when OpenAPI is not reachable). */
-export function buildRowBasedSchema(columnNames: string[], table = 'appointments'): AppointmentSchema {
-  const columns: AppointmentColumn[] = columnNames.map((name) => {
-    const lower = name.toLowerCase();
-    const isPrimaryKey = lower === 'id' || /(^id$|[a-z]id$)/.test(lower);
-    const kind = inferColumnKind(name, '', '', null);
-    return {
-      name,
-      pgType: '',
-      kind,
-      isPrimaryKey,
-      relation: null,
-      hasDefault: isPrimaryKey,
-      defaultValue: null,
-      defaultLiteral: null,
-      isArray: false,
-      required: false,
-      nullable: null,
-      enumValues: [],
-      description: '',
-    };
-  });
-
-  return {
-    table,
-    columns,
-    source: 'rows',
-    sourceNote:
-      columnNames.length > 0
-        ? `أسماء الأعمدة مقروءة من صفوف جدول ${table} الفعلية (${columnNames.length} عمودًا).`
-        : `لم تُقرأ أي أعمدة من جدول ${table}.`,
-    warnings:
-      columnNames.length > 0
-        ? ['مواصفات الأعمدة الكاملة (الأنواع والعلاقات) لم تكن متاحة، لذلك الحقول مبنية على أسماء الأعمدة الموجودة في الصفوف فقط.']
-        : [],
-  };
-}
-
-const AUTO_META_COLUMNS = new Set([
-  'createdat',
-  'createdon',
-  'createdby',
-  'updatedat',
-  'updatedon',
-  'updatedby',
-  'insertedat',
-  'insertedon',
-  'deletedat',
-  'deletedon',
-  'modifiedat',
-  'modifiedby',
-]);
-
-function normalizeName(name: string): string {
-  return name.toLowerCase().replace(/[\s_\-.]+/g, '');
-}
-
-/** Columns the database fills itself; they are never shown as form inputs. */
-export function isAutoColumn(column: AppointmentColumn): boolean {
-  if (AUTO_META_COLUMNS.has(normalizeName(column.name))) return true;
-  if (column.isPrimaryKey && (column.hasDefault || column.kind === 'integer')) return true;
   return false;
 }
 
-export type FormFields = { fields: AppointmentColumn[]; autoColumns: AppointmentColumn[] };
+export type FormFieldsResult = { fields: FormField[]; autoColumns: AppointmentColumn[] };
 
-export function buildFormFields(schema: AppointmentSchema): FormFields {
-  const fields: AppointmentColumn[] = [];
+export function buildFormFields(schema: AppointmentSchema | AppointmentColumn[]): FormFieldsResult {
+  const list = Array.isArray(schema) ? schema : schema.columns;
   const autoColumns: AppointmentColumn[] = [];
-  for (const column of schema.columns) {
-    if (isAutoColumn(column)) autoColumns.push(column);
-    else fields.push(column);
+  const fields: FormField[] = [];
+  for (const col of list) {
+    if (isAutoColumn(col)) autoColumns.push(col);
+    else fields.push(col);
   }
   return { fields, autoColumns };
 }
 
-export type FieldValue = string;
-
-export function initialValues(fields: AppointmentColumn[]): Record<string, FieldValue> {
-  const values: Record<string, FieldValue> = {};
-  for (const field of fields) values[field.name] = field.defaultLiteral ?? '';
+export function initialValues(fields: FormField[]): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const field of fields) {
+    values[field.name] = field.defaultLiteral != null ? String(field.defaultLiteral) : '';
+  }
   return values;
 }
 
-type Converted = { value?: unknown; error?: string };
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const INT_PATTERN = /^[+-]?\d+$/;
+const NUMBER_PATTERN = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
+const TIME_PATTERN = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
+const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+// Local datetime value from <input type="datetime-local"> (no timezone suffix).
+const LOCAL_DATETIME_PATTERN = /^(\d{4}-\d{2}-\d{2})[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/;
 
-const INT_PATTERN = /^[-+]?\d+$/;
-const NUM_PATTERN = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
+function isValidTimeParts(hoursRaw: string, minutesRaw: string, secondsRaw?: string): boolean {
+  const hours = Number(hoursRaw);
+  const minutes = Number(minutesRaw);
+  const seconds = secondsRaw ? Number(secondsRaw) : 0;
+  return (
+    Number.isInteger(hours) &&
+    hours >= 0 &&
+    hours <= 23 &&
+    Number.isInteger(minutes) &&
+    minutes >= 0 &&
+    minutes <= 59 &&
+    Number.isInteger(seconds) &&
+    seconds >= 0 &&
+    seconds <= 59
+  );
+}
 
-function convertScalar(column: AppointmentColumn, raw: string): Converted {
+function isValidCalendarDate(text: string): boolean {
+  const match = text.match(DATE_PATTERN);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  return (
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() === month - 1 &&
+    probe.getUTCDate() === day
+  );
+}
+
+type ScalarResult = { value?: unknown; error?: string };
+
+function convertScalar(kind: ColumnKind, raw: string): ScalarResult {
   const text = raw.trim();
-  switch (column.kind) {
-    case 'boolean':
-      if (text === 'true') return { value: true };
-      if (text === 'false') return { value: false };
-      return { error: 'اختر «نعم» أو «لا»' };
+  switch (kind) {
+    case 'text':
+    case 'email':
+    case 'phone':
+    case 'longtext':
+    case 'unknown':
+      return { value: text };
+    case 'uuid':
+      return UUID_PATTERN.test(text) ? { value: text } : { error: 'صيغة المعرّف (UUID) غير صالحة' };
     case 'integer': {
-      if (!INT_PATTERN.test(text)) return { error: 'يجب إدخال عدد صحيح' };
-      const num = Number(text);
-      return Number.isSafeInteger(num) ? { value: num } : { value: text };
+      if (!INT_PATTERN.test(text)) return { error: 'أدخل عددًا صحيحًا' };
+      const value = Number(text);
+      if (!Number.isSafeInteger(value)) return { error: 'العدد خارج النطاق المسموح' };
+      return { value };
     }
     case 'number': {
-      if (!NUM_PATTERN.test(text)) return { error: 'يجب إدخال رقم صالح' };
-      const num = Number(text);
-      return Number.isFinite(num) ? { value: num } : { error: 'يجب إدخال رقم صالح' };
+      if (!NUMBER_PATTERN.test(text)) return { error: 'أدخل رقمًا صحيحًا' };
+      const value = Number(text);
+      if (!Number.isFinite(value)) return { error: 'الرقم خارج النطاق المسموح' };
+      return { value };
+    }
+    case 'boolean': {
+      const lowered = text.toLowerCase();
+      if (['true', '1', 'yes', 'نعم'].includes(lowered)) return { value: true };
+      if (['false', '0', 'no', 'لا'].includes(lowered)) return { value: false };
+      return { error: 'القيمة يجب أن تكون نعم أو لا' };
     }
     case 'date':
-      return /^\d{4}-\d{2}-\d{2}$/.test(text)
-        ? { value: text }
-        : { error: 'صيغة التاريخ يجب أن تكون YYYY-MM-DD' };
+      return isValidCalendarDate(text) ? { value: text } : { error: 'صيغة التاريخ غير صالحة' };
     case 'time': {
-      const match = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(text);
-      const hours = match ? Number(match[1]) : NaN;
-      const minutes = match ? Number(match[2]) : NaN;
-      const seconds = match && match[3] !== undefined ? Number(match[3]) : 0;
-      const valid =
-        match !== null &&
-        hours >= 0 &&
-        hours <= 23 &&
-        minutes >= 0 &&
-        minutes <= 59 &&
-        seconds >= 0 &&
-        seconds <= 59;
-      return valid ? { value: text } : { error: 'صيغة الوقت يجب أن تكون HH:MM' };
+      const match = text.match(TIME_PATTERN);
+      if (!match || !isValidTimeParts(match[1], match[2], match[3])) {
+        return { error: 'صيغة الوقت غير صالحة' };
+      }
+      return { value: text };
     }
     case 'datetime': {
-      const date = new Date(text);
-      return Number.isNaN(date.getTime())
-        ? { error: 'صيغة التاريخ والوقت غير صالحة' }
-        : { value: date.toISOString() };
+      const local = text.match(LOCAL_DATETIME_PATTERN);
+      if (local) {
+        if (!isValidCalendarDate(local[1])) return { error: 'صيغة التاريخ غير صالحة' };
+        if (!isValidTimeParts(local[2], local[3], local[4])) return { error: 'صيغة الوقت غير صالحة' };
+        const hours = local[2].padStart(2, '0');
+        const seconds = local[4] ? `:${local[4]}` : '';
+        const parsedLocal = new Date(`${local[1]}T${hours}:${local[3]}${seconds}`);
+        if (Number.isNaN(parsedLocal.getTime())) {
+          return { error: 'صيغة التاريخ والوقت غير صالحة' };
+        }
+        return { value: parsedLocal.toISOString() };
+      }
+      const parsed = new Date(text);
+      if (Number.isNaN(parsed.getTime())) return { error: 'صيغة التاريخ والوقت غير صالحة' };
+      return { value: parsed.toISOString() };
     }
+    case 'relation':
+      return text ? { value: text } : { error: 'القيمة المختارة غير صالحة' };
     case 'json':
       try {
         return { value: JSON.parse(text) };
       } catch {
-        return { error: 'نص JSON غير صالح' };
+        return { error: 'صيغة JSON غير صالحة' };
       }
-    case 'longtext':
-      return { value: raw.trim() };
     default:
       return { value: text };
   }
 }
 
-function convertArray(column: AppointmentColumn, raw: string): Converted {
-  const parts = raw.split(',').map((part) => part.trim()).filter((part) => part !== '');
-  const items: unknown[] = [];
-  for (const part of parts) {
-    const parsed = convertScalar(column, part);
-    if (parsed.error) return { error: parsed.error };
-    items.push(parsed.value);
-  }
-  return { value: items };
-}
-
-export type PayloadResult = { payload: Record<string, unknown>; errors: Record<string, string> };
-
-/** Builds the insert payload using only real column names from the schema. */
-export function buildInsertPayload(
-  fields: AppointmentColumn[],
-  values: Record<string, string>
-): PayloadResult {
+/**
+ * Builds a typed insert payload from form values:
+ *  - empty values are omitted (database defaults apply),
+ *  - required empty values produce an error,
+ *  - scalar types are validated and coerced,
+ *  - server-generated columns (id, user_id, created_at) are never included.
+ */
+export function buildInsertPayload(fields: FormField[], values: Record<string, string>): PayloadResult {
   const payload: Record<string, unknown> = {};
-  const errors: Record<string, string> = {};
+  const errors: FieldErrors = {};
 
-  for (const column of fields) {
-    const raw = values[column.name] ?? '';
-    if (raw.trim() === '') {
-      if (column.required && !column.hasDefault) errors[column.name] = 'هذا الحقل مطلوب';
+  for (const col of fields) {
+    const normalized = normalizeName(col.name);
+    if (GENERATED_COLUMN_NAMES.has(normalized)) continue;
+
+    const raw = values[col.name] ?? '';
+    const text = typeof raw === 'string' ? raw.trim() : '';
+    if (text === '') {
+      if (col.required) errors[col.name] = 'هذا الحقل مطلوب';
       continue;
     }
-    const parsed = column.isArray ? convertArray(column, raw) : convertScalar(column, raw);
-    if (parsed.error) {
-      errors[column.name] = parsed.error;
+
+    if (col.kind === 'relation') {
+      errors[col.name] = 'القيمة المختارة غير صالحة';
       continue;
     }
-    if (parsed.value !== undefined) payload[column.name] = parsed.value;
+    if (col.enumValues.length > 0 && !col.enumValues.includes(text)) {
+      errors[col.name] = 'القيمة المختارة غير صالحة';
+      continue;
+    }
+
+    const converted = convertScalar(col.kind, text);
+    if (converted.error) {
+      errors[col.name] = converted.error;
+      continue;
+    }
+    payload[col.name] = col.isArray
+      ? Array.isArray(converted.value)
+        ? converted.value
+        : [converted.value]
+      : converted.value;
   }
 
   return { payload, errors };
+}
+
+export type AppointmentInput = {
+  clientId: string;
+  appointmentDate: string;
+  service?: string;
+  status?: string;
+  notes?: string;
+};
+
+/** Payload for `appointments` — only client_id, appointment_date, service, status, notes. */
+export function buildAppointmentPayload(input: AppointmentInput): PayloadResult {
+  const { fields } = buildFormFields(APPOINTMENTS_SCHEMA);
+  return buildInsertPayload(fields, {
+    client_id: input.clientId ?? '',
+    appointment_date: input.appointmentDate ?? '',
+    service: input.service ?? '',
+    status: input.status ?? '',
+    notes: input.notes ?? '',
+  });
+}
+
+export type ClientInput = { fullName: string; phone?: string };
+
+/** Payload for `clients` — only full_name (required) and phone (optional). */
+export function buildClientPayload(input: ClientInput): PayloadResult {
+  const { fields } = buildFormFields(CLIENTS_SCHEMA);
+  return buildInsertPayload(fields, {
+    full_name: input.fullName ?? '',
+    phone: input.phone ?? '',
+  });
 }
 
 export type DbErrorLike = {
