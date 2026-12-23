@@ -1,180 +1,164 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  APPOINTMENTS_SCHEMA,
+  CLIENTS_SCHEMA,
+  buildAppointmentPayload,
+  buildClientPayload,
   buildFormFields,
   buildInsertPayload,
-  buildRowBasedSchema,
   formatDbError,
   initialValues,
   isPermissionError,
-  parseOpenApiSchema,
 } from '../src/lib/appointmentForm.ts';
 
-// Fixture shaped like the PostgREST OpenAPI description of the existing table.
-const spec = {
-  openapi: '3.0.3',
-  components: {
-    schemas: {
-      appointments: {
-        type: 'object',
-        properties: {
-          id: { type: 'integer', format: 'int4', description: 'Note:\nThis is a Primary Key.<pk/>', default: 'nextval(\'public.appointments_id_seq\'::regclass)' },
-          created_at: { type: 'string', format: 'timestamptz', default: 'now()' },
-          patient_name: { type: 'string', format: 'text' },
-          phone: { type: 'string', format: 'text' },
-          doctor_id: { type: 'integer', format: 'int4', description: 'Note:\nThis is a Foreign Key to `doctors.id`.<fk table=\'doctors\' column=\'id\'/>' },
-          appointment_date: { type: 'string', format: 'date' },
-          appointment_time: { type: 'string', format: 'time' },
-          status: { type: 'string', format: 'text', default: "'pending'::text" },
-          notes: { type: 'string', format: 'text' },
-          reminder_sent: { type: 'boolean', format: 'bool', default: 'false' },
-        },
-      },
-    },
-  },
-};
+const CLIENT_UUID = 'b3c1a2d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
+const BANNED = ['id', 'user_id', 'created_at'];
 
-function appointmentFields() {
-  const schema = parseOpenApiSchema(spec, 'appointments');
-  assert.ok(schema, 'schema should parse');
-  return schema;
-}
-
-test('parses primary key, defaults, types and foreign keys from the real schema shape', () => {
-  const schema = appointmentFields();
-  assert.equal(schema.source, 'openapi');
-  assert.equal(schema.columns.length, 10);
-  const byName = new Map(schema.columns.map((c) => [c.name, c]));
-  assert.equal(byName.get('id')?.isPrimaryKey, true);
-  assert.equal(byName.get('id')?.hasDefault, true);
-  assert.equal(byName.get('id')?.defaultLiteral, null);
-  assert.equal(byName.get('doctor_id')?.relation?.table, 'doctors');
-  assert.equal(byName.get('doctor_id')?.relation?.column, 'id');
-  assert.equal(byName.get('appointment_date')?.kind, 'date');
-  assert.equal(byName.get('appointment_time')?.kind, 'time');
-  assert.equal(byName.get('reminder_sent')?.kind, 'boolean');
-  assert.equal(byName.get('status')?.defaultLiteral, 'pending');
-  assert.equal(byName.get('reminder_sent')?.defaultLiteral, 'false');
+test('known appointments schema declares the given columns only', () => {
+  const names = APPOINTMENTS_SCHEMA.columns.map((c) => c.name);
+  assert.deepEqual(names, [
+    'id',
+    'user_id',
+    'client_id',
+    'appointment_date',
+    'service',
+    'status',
+    'notes',
+    'created_at',
+  ]);
+  const byName = new Map(APPOINTMENTS_SCHEMA.columns.map((c) => [c.name, c]));
+  assert.equal(byName.get('client_id')?.required, true);
+  assert.equal(byName.get('client_id')?.kind, 'uuid');
+  assert.deepEqual(byName.get('client_id')?.relation, { table: 'clients', column: 'id' });
+  assert.equal(byName.get('appointment_date')?.required, true);
+  assert.equal(byName.get('appointment_date')?.kind, 'datetime');
+  assert.equal(byName.get('status')?.defaultLiteral, 'booked');
+  assert.equal(byName.get('user_id')?.hasDefault, true);
 });
 
-test('form fields exclude generated PK and timestamp metadata, keeping real columns', () => {
-  const { fields, autoColumns } = buildFormFields(appointmentFields());
-  assert.deepEqual(autoColumns.map((c) => c.name), ['id', 'created_at']);
-  assert.deepEqual(
-    fields.map((c) => c.name),
-    ['patient_name', 'phone', 'doctor_id', 'appointment_date', 'appointment_time', 'status', 'notes', 'reminder_sent']
-  );
+test('appointments form fields exclude id, user_id and created_at', () => {
+  const { fields, autoColumns } = buildFormFields(APPOINTMENTS_SCHEMA);
+  assert.deepEqual(autoColumns.map((c) => c.name), ['id', 'user_id', 'created_at']);
+  assert.deepEqual(fields.map((c) => c.name), ['client_id', 'appointment_date', 'service', 'status', 'notes']);
 });
 
-test('initial values prefill only concrete literal defaults', () => {
-  const { fields } = buildFormFields(appointmentFields());
+test('initial values prefill the booked status default', () => {
+  const { fields } = buildFormFields(APPOINTMENTS_SCHEMA);
   const values = initialValues(fields);
-  assert.equal(values.status, 'pending');
-  assert.equal(values.reminder_sent, 'false');
-  assert.equal(values.patient_name, '');
-  assert.equal(values.doctor_id, '');
+  assert.equal(values.status, 'booked');
+  assert.equal(values.client_id, '');
+  assert.equal(values.appointment_date, '');
 });
 
-test('builds insert payload with real column names and typed values', () => {
-  const { fields } = buildFormFields(appointmentFields());
-  const values = {
-    patient_name: '  سارة علي  ',
-    phone: '0555123456',
-    doctor_id: '7',
-    appointment_date: '2026-05-04',
-    appointment_time: '14:30',
-    status: 'confirmed',
-    notes: '',
-    reminder_sent: 'true',
-  };
-  const { payload, errors } = buildInsertPayload(fields, values);
+test('appointment payload uses client_id + timestamptz and never generated columns', () => {
+  const localDate = '2026-05-04T14:30';
+  const { payload, errors } = buildAppointmentPayload({
+    clientId: CLIENT_UUID,
+    appointmentDate: localDate,
+    service: '  تنظيف بشرة ',
+    status: 'booked',
+    notes: '  ',
+  });
   assert.deepEqual(errors, {});
   assert.deepEqual(payload, {
-    patient_name: 'سارة علي',
-    phone: '0555123456',
-    doctor_id: 7,
-    appointment_date: '2026-05-04',
-    appointment_time: '14:30',
-    status: 'confirmed',
-    reminder_sent: true,
+    client_id: CLIENT_UUID,
+    appointment_date: new Date(localDate).toISOString(),
+    service: 'تنظيف بشرة',
+    status: 'booked',
   });
-  // Empty optional column is omitted so the database default applies.
   assert.equal('notes' in payload, false);
-  // Generated columns never appear in the payload.
-  assert.equal('id' in payload, false);
-  assert.equal('created_at' in payload, false);
+  for (const banned of BANNED) assert.equal(banned in payload, false);
 });
 
-test('validates types before sending anything to the database', () => {
-  const { fields } = buildFormFields(appointmentFields());
-  const { payload, errors } = buildInsertPayload(fields, {
-    patient_name: 'نورة',
-    doctor_id: 'abc',
-    appointment_date: '04/05/2026',
-    appointment_time: '25:99',
-    reminder_sent: 'maybe',
-    status: 'pending',
+test('appointment validation rejects missing or invalid client_id, date and status', () => {
+  const missing = buildAppointmentPayload({
+    clientId: '',
+    appointmentDate: '',
+    service: '',
+    status: '',
+    notes: '',
   });
-  assert.equal(payload.patient_name, 'نورة');
-  assert.ok(errors.doctor_id);
-  assert.ok(errors.appointment_date);
-  assert.ok(errors.appointment_time);
-  assert.ok(errors.reminder_sent);
-  assert.equal(Object.keys(payload).length, 2);
+  assert.deepEqual(missing.payload, {});
+  assert.equal(missing.errors.client_id, 'هذا الحقل مطلوب');
+  assert.equal(missing.errors.appointment_date, 'هذا الحقل مطلوب');
+  assert.equal('status' in missing.errors, false);
+
+  const invalid = buildAppointmentPayload({
+    clientId: 'not-a-uuid',
+    appointmentDate: '2026-02-30T25:99',
+    service: '',
+    status: 'bogus',
+    notes: '',
+  });
+  assert.deepEqual(invalid.payload, {});
+  assert.ok(invalid.errors.client_id);
+  assert.ok(invalid.errors.appointment_date);
+  assert.ok(invalid.errors.status);
 });
 
-test('required columns (explicit NOT NULL without default) are enforced', () => {
-  const schema = parseOpenApiSchema(
-    {
-      definitions: {
-        appointments: {
-          required: ['patient_name'],
-          properties: {
-            patient_name: { type: 'string', format: 'text' },
-            notes: { type: 'string', format: 'text', nullable: true },
-          },
-        },
-      },
-    },
-    'appointments'
-  );
-  assert.ok(schema);
-  const { fields } = buildFormFields(schema);
-  const { errors } = buildInsertPayload(fields, { patient_name: '', notes: 'x' });
-  assert.deepEqual(errors, { patient_name: 'هذا الحقل مطلوب' });
+test('clients schema keeps full_name required, phone optional and hides generated columns', () => {
+  const { fields, autoColumns } = buildFormFields(CLIENTS_SCHEMA);
+  assert.deepEqual(autoColumns.map((c) => c.name), ['id', 'user_id', 'created_at']);
+  assert.equal(fields.some((c) => c.name === 'id' || c.name === 'user_id' || c.name === 'created_at'), false);
+  const fullName = fields.find((c) => c.name === 'full_name');
+  const phone = fields.find((c) => c.name === 'phone');
+  assert.equal(fullName?.required, true);
+  assert.equal(fullName?.kind, 'text');
+  assert.equal(phone?.required, false);
+  assert.equal(phone?.kind, 'text');
+  assert.equal(fields.some((c) => c.name === 'age' && c.kind === 'integer'), true);
 });
 
-test('rows fallback builds fields without inventing columns and skips metadata', () => {
-  const schema = buildRowBasedSchema(['id', 'created_at', 'patient_name', 'appointment_date', 'notes'], 'appointments');
-  const { fields, autoColumns } = buildFormFields(schema);
-  assert.deepEqual(autoColumns.map((c) => c.name), ['id', 'created_at']);
-  assert.deepEqual(fields.map((c) => c.name), ['patient_name', 'appointment_date', 'notes']);
-  assert.equal(fields.find((c) => c.name === 'appointment_date')?.kind, 'date');
-  assert.ok(schema.warnings.length > 0);
+test('new client payload sends full_name and optional phone only', () => {
+  const withPhone = buildClientPayload({ fullName: '  سارة علي ', phone: ' 0555123456 ' });
+  assert.deepEqual(withPhone.errors, {});
+  assert.deepEqual(withPhone.payload, { full_name: 'سارة علي', phone: '0555123456' });
+  for (const banned of BANNED) assert.equal(banned in withPhone.payload, false);
+
+  const withoutPhone = buildClientPayload({ fullName: 'نورة', phone: '' });
+  assert.deepEqual(withoutPhone.errors, {});
+  assert.deepEqual(withoutPhone.payload, { full_name: 'نورة' });
+
+  const missingName = buildClientPayload({ fullName: '   ', phone: '055' });
+  assert.equal(missingName.errors.full_name, 'هذا الحقل مطلوب');
 });
 
-test('exact provider error text is preserved verbatim', () => {
-  const permission = {
+test('generated columns are dropped even if passed in the field list', () => {
+  const base = buildFormFields(APPOINTMENTS_SCHEMA).fields;
+  const withForbidden = [
+    { ...base[0], name: 'id', required: false },
+    { ...base[0], name: 'user_id', required: false },
+    { ...base[1], name: 'created_at', required: false },
+    ...base,
+  ];
+  const { payload, errors } = buildInsertPayload(withForbidden, {
+    client_id: CLIENT_UUID,
+    appointment_date: '2026-05-04T14:30',
+    id: '0b0d3a3c-1111-4222-8333-444444444444',
+    user_id: '0b0d3a3c-1111-4222-8333-444444444444',
+    created_at: '2026-01-01T00:00:00.000Z',
+    service: '',
+    status: '',
+    notes: '',
+  });
+  assert.deepEqual(errors, {});
+  assert.deepEqual(Object.keys(payload).sort(), ['appointment_date', 'client_id']);
+});
+
+test('provider errors keep their exact code and message', () => {
+  const text = formatDbError({
     code: '42501',
-    message: 'permission denied for table appointments',
-    details: null,
-    hint: 'Grant the required privileges to the current role with: GRANT INSERT ON public.appointments TO authenticated;',
-  };
-  const text = formatDbError(permission);
+    message: 'new row violates row-level security policy for table "appointments"',
+    details: 'detail',
+    hint: 'hint',
+  });
   assert.equal(
     text,
-    [
-      'code: 42501',
-      'message: permission denied for table appointments',
-      'hint: Grant the required privileges to the current role with: GRANT INSERT ON public.appointments TO authenticated;',
-    ].join('\n')
+    'code: 42501\nmessage: new row violates row-level security policy for table "appointments"\ndetails: detail\nhint: hint',
   );
-  assert.equal(isPermissionError(permission), true);
-
-  const rls = { code: '42501', message: 'new row violates row-level security policy for table "appointments"' };
-  assert.equal(isPermissionError(rls), true);
-
-  const other = { code: '23502', message: 'null value in column "patient_name" violates not-null constraint' };
-  assert.equal(isPermissionError(other), false);
-  assert.equal(formatDbError(other), 'code: 23502\nmessage: null value in column "patient_name" violates not-null constraint');
+  assert.equal(formatDbError({}), 'unknown database error');
+  assert.equal(isPermissionError({ code: '42501' }), true);
+  assert.equal(isPermissionError({ message: 'permission denied for table clients' }), true);
+  assert.equal(isPermissionError({ code: '23503', message: 'violates foreign key constraint' }), false);
 });
