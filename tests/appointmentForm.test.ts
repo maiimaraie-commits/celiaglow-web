@@ -92,7 +92,7 @@ test('builds insert payload with real column names and typed values', () => {
   assert.deepEqual(payload, {
     patient_name: 'سارة علي',
     phone: '0555123456',
-    doctor_id: '7',
+    doctor_id: 7,
     appointment_date: '2026-05-04',
     appointment_time: '14:30',
     status: 'confirmed',
