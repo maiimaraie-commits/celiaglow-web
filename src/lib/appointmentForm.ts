@@ -103,7 +103,8 @@ export function inferColumnKind(
   openApiType: string,
   relation: Relation | null
 ): ColumnKind {
-  if (relation) return 'relation';
+  // Foreign keys keep their real scalar type (the FK target lives in `relation`)
+  // so values are still validated/converted before an insert is attempted.
   const t = (pgType || '').toLowerCase();
   const bt = (openApiType || '').toLowerCase();
   const n = name.toLowerCase();
