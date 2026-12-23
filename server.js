@@ -28,8 +28,19 @@ app.get('/api/health', (req, res) => {
 // Runtime configuration: read from the environment on every request so the
 // branch environment variables saved in AppJet Settings take effect without
 // a rebuild. The anon key is a public client key; no service-role key is used.
+/**
+ * Accepts the Supabase project base URL as well as the REST/Auth endpoint URLs
+ * (e.g. https://<ref>.supabase.co/rest/v1) and returns the project base URL,
+ * because the Supabase client builds its Auth and REST paths from that base.
+ */
+function normalizeSupabaseUrl(value) {
+  let url = String(value || '').trim().replace(/\/+$/, '');
+  url = url.replace(/\/(rest|auth)\/v\d+$/i, '');
+  return url.replace(/\/+$/, '');
+}
+
 app.get('/api/config', (req, res) => {
-  const rawUrl = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const rawUrl = normalizeSupabaseUrl(process.env.SUPABASE_URL);
   const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || '').trim();
 
   let urlLooksValid = false;
