@@ -13,6 +13,7 @@ type DateFilter = 'all' | 'today' | 'upcoming';
 
 const STATUS_FILTERS: { key: 'all' | StatusKey; label: string }[] = [
   { key: 'all', label: 'الكل' },
+  { key: 'booked', label: 'محجوز' },
   { key: 'confirmed', label: 'مؤكد' },
   { key: 'pending', label: 'قيد الانتظار' },
   { key: 'completed', label: 'مكتمل' },
@@ -24,7 +25,11 @@ const FIELD_LABELS: Record<string, string> = {
   id: 'المعرّف',
   createdat: 'تاريخ الإنشاء',
   updatedat: 'آخر تحديث',
-  patientname: 'اسم المريضة',
+  patientname: 'اسم العميلة',
+  clientid: 'العميلة',
+  fullname: 'الاسم الكامل',
+  userid: 'المستخدم',
+  createdat: 'تاريخ الإنشاء',
   phone: 'الهاتف',
   appointmentdate: 'تاريخ الموعد',
   date: 'التاريخ',
@@ -123,16 +128,18 @@ export default function AppointmentsPage() {
   const stats = useMemo(() => {
     const now = new Date();
     let today = 0;
+    let booked = 0;
     let confirmed = 0;
     let waiting = 0;
     let cancelled = 0;
     for (const row of rows) {
       if (row.dateValue && isSameDay(row.dateValue, now)) today += 1;
+      if (row.status.key === 'booked') booked += 1;
       if (row.status.key === 'confirmed') confirmed += 1;
       if (row.status.key === 'pending') waiting += 1;
       if (row.status.key === 'cancelled' || row.status.key === 'noShow') cancelled += 1;
     }
-    return { total: rows.length, today, confirmed, waiting, cancelled };
+    return { total: rows.length, today, booked, confirmed, waiting, cancelled };
   }, [rows]);
 
   const filtered = useMemo(() => {
@@ -148,7 +155,7 @@ export default function AppointmentsPage() {
         if (!row.dateValue || row.dateValue.getTime() < startOfToday.getTime()) return false;
       }
       if (!query) return true;
-      const haystack = [row.patientName, row.phone, row.service, row.doctor, row.status.label, row.notes]
+      const haystack = [row.patientName, row.phone, row.service, row.status.label, row.notes]
         .join(' ')
         .toLowerCase();
       return haystack.includes(query);
@@ -193,9 +200,9 @@ export default function AppointmentsPage() {
           <span className="stat-hint">حسب تاريخ الجهاز الحالي</span>
         </div>
         <div className="stat-card">
-          <span className="stat-label">مؤكدة</span>
-          <strong className="stat-value">{stats.confirmed}</strong>
-          <span className="stat-hint">قيد الانتظار: {stats.waiting}</span>
+          <span className="stat-label">محجوزة</span>
+          <strong className="stat-value">{stats.booked}</strong>
+          <span className="stat-hint">مؤكدة: {stats.confirmed} · قيد الانتظار: {stats.waiting}</span>
         </div>
         <div className="stat-card">
           <span className="stat-label">ملغاة أو لم تحضر</span>
@@ -292,11 +299,10 @@ export default function AppointmentsPage() {
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>المريضة</th>
+                  <th>العميلة</th>
                   <th>الهاتف</th>
                   <th>التاريخ والوقت</th>
                   <th>الخدمة</th>
-                  <th>الطبيبة</th>
                   <th>الحالة</th>
                   <th aria-label="تفاصيل" />
                 </tr>
@@ -320,7 +326,6 @@ export default function AppointmentsPage() {
                       <div className="cell-time">{row.timeText !== '—' ? row.timeText : ''}</div>
                     </td>
                     <td>{row.service || '—'}</td>
-                    <td>{row.doctor || '—'}</td>
                     <td>
                       <span className={`badge badge--${row.status.tone}`}>{row.status.label}</span>
                     </td>
@@ -395,10 +400,6 @@ export default function AppointmentsPage() {
               <div>
                 <dt>الخدمة</dt>
                 <dd>{selected.service || '—'}</dd>
-              </div>
-              <div>
-                <dt>الطبيبة</dt>
-                <dd>{selected.doctor || '—'}</dd>
               </div>
               <div>
                 <dt>ملاحظات</dt>
