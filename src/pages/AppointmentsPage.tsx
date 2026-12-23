@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import NewAppointmentDialog from '../components/NewAppointmentDialog';
 import {
   fetchAppointments,
   formatDateTimeFull,
@@ -62,6 +63,14 @@ function SearchIcon() {
   );
 }
 
+function PlusIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
 function RefreshIcon() {
   return (
     <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -81,6 +90,8 @@ export default function AppointmentsPage() {
   const [statusFilter, setStatusFilter] = useState<'all' | StatusKey>('all');
   const [dateFilter, setDateFilter] = useState<DateFilter>('all');
   const [selected, setSelected] = useState<Appointment | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!supabase) return;
@@ -149,9 +160,20 @@ export default function AppointmentsPage() {
       <header className="page-header">
         <div>
           <h1>المواعيد</h1>
-          <p className="page-sub">جدول مواعيد العيادة — عرض للقراءة فقط من قاعدة البيانات المرتبطة</p>
+          <p className="page-sub">جدول مواعيد العيادة — قراءة من جدول appointments وإضافة مواعيد جديدة</p>
         </div>
         <div className="page-actions">
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={() => {
+              setNotice(null);
+              setDialogOpen(true);
+            }}
+          >
+            <PlusIcon />
+            <span>موعد جديد</span>
+          </button>
           <button type="button" className="btn btn--ghost" onClick={load} disabled={loading}>
             <RefreshIcon />
             <span>{loading ? 'جارٍ التحديث…' : 'تحديث'}</span>
@@ -183,6 +205,18 @@ export default function AppointmentsPage() {
       </section>
 
       <section className="panel">
+        {notice && (
+          <div className="alert alert--success alert--block" role="status">
+            <div>
+              <strong>تم حفظ الموعد</strong>
+              <p>{notice}</p>
+            </div>
+            <button type="button" className="btn btn--ghost btn--small" onClick={() => setNotice(null)}>
+              إخفاء
+            </button>
+          </div>
+        )}
+
         <div className="toolbar">
           <div className="search-box">
             <SearchIcon />
@@ -313,6 +347,16 @@ export default function AppointmentsPage() {
           </div>
         ) : null}
       </section>
+
+      <NewAppointmentDialog
+        open={dialogOpen}
+        onClose={() => setDialogOpen(false)}
+        onCreated={() => {
+          setDialogOpen(false);
+          setNotice(`تمت إضافة الموعد إلى جدول appointments وعرض قائمة المواعيد المحدّثة.`);
+          void load();
+        }}
+      />
 
       {selected && (
         <div className="drawer-overlay" onClick={() => setSelected(null)} role="presentation">
